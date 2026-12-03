@@ -37,6 +37,9 @@ class StellarTable:
             self.elem_ej_AGB = f["elem_ej_AGB_mass"][...]
             self.X_init     = f["X_init"][...]
             self.M_current  = f["M_current"][...]
+            self.v_wind_arr = f["v_wind"][...]
+            self.surface    = f["surface_abundances"][...]
+            self.type_ia    = f["type_ia_yields"][...]
             self.lifetime   = f["lifetime_yr"][...]
             self.elements   = [e.decode() for e in f["elements"][...]]
         self.NZ, self.NM = self.M_preSN.shape
@@ -156,6 +159,14 @@ class StellarTable:
     def m_current(self, lm, lz, la):
         return self._trilinear(self.M_current, lm, lz, la)
 
+    def _corner_log_age(self, la, log_lt_star, jz, jm):
+        """Phase-matched corner log10(age): evaluate corner (jz, jm) at the same lifetime fraction
+        tau = age / lt_star as the interpolated star."""
+        lt_c = float(self.lifetime[jz, jm])
+        if not (lt_c > 0.0) or not np.isfinite(log_lt_star):
+            return la
+        return la + (np.log10(lt_c) - log_lt_star)
+
     def _cum_wind_corner(self, jz, jm, la, k):
         """cumulative wind of one (Z, M) grid star at log age la, as GIZMO's lookup: age clamped at lifetime_yr;
         between the last grid age before death and death, linear in log age up to the total (elem_ej_wind_total)"""
@@ -169,19 +180,72 @@ class StellarTable:
         fa = min(1.0, max(0.0, (lac - self.log_age[ia]) / (self.log_age[ia + 1] - self.log_age[ia])))
         return c0 * (1 - fa) + float(self.cum_wind[jz, jm, ia + 1, k]) * fa
 
-    def cum_wind_per_elem(self, lm, lz, la, k):
-        """as GIZMO's stellar_elem_ej_wind_cumulative: bilinear in (log M, log Z) over the corner stars"""
+    def cum_wind_per_elem(self, lm, lz, la, k, phase_matched=True):
+        """as GIZMO's stellar_elem_ej_wind_cumulative: bilinear in (log M, log Z) over phase-matched corner stars"""
         if self.cum_wind is None:
             return 0.0
         im, iz, fm, fz = self._bl_factors(lm, lz)
-        return sum(wz * wm * self._cum_wind_corner(jz, jm, la, k)
-                   for jz, wz in ((iz, 1 - fz), (iz + 1, fz)) for jm, wm in ((im, 1 - fm), (im + 1, fm)))
+        lt_s = self.lifetime_yr(lm, lz) if phase_matched else 0.0
+        log_lt_s = np.log10(lt_s) if lt_s > 0.0 else np.nan
+        return sum(
+            wz * wm * self._cum_wind_corner(
+                jz, jm, self._corner_log_age(la, log_lt_s, jz, jm) if phase_matched else la, k
+            )
+            for jz, wz in ((iz, 1 - fz), (iz + 1, fz))
+            for jm, wm in ((im, 1 - fm), (im + 1, fm))
+        )
 
-    def cum_wind_total(self, lm, lz, la):
+    def cum_wind_total(self, lm, lz, la, phase_matched=True):
         if self.cum_wind is None:
             return 0.0
-        return sum(self.cum_wind_per_elem(lm, lz, la, k)
+        return sum(self.cum_wind_per_elem(lm, lz, la, k, phase_matched=phase_matched)
                    for k in range(self.NELEM))
+
+    def _live_clamped_corner(self, arr, jz, jm, la):
+        """Evaluate a linear age-dependent corner array whose post-death entries are 0 (v_wind, surface_abundances),
+        holding the last alive grid value between log_age[ia_last] and log10(lifetime_yr)."""
+        lt = float(self.lifetime[jz, jm])
+        llt = np.log10(lt) if lt > 0 else self.log_age[-1]
+        lac = min(la, llt)
+        ia = int(np.clip(np.searchsorted(self.log_age, lac, side="right") - 1, 0, self.NAGE - 2))
+        v0 = float(arr[ia])
+        if self.log_age[ia + 1] > llt:
+            return v0
+        fa = min(1.0, max(0.0, (lac - self.log_age[ia]) / (self.log_age[ia + 1] - self.log_age[ia])))
+        return v0 * (1 - fa) + float(arr[ia + 1]) * fa
+
+    def v_wind(self, lm, lz, la, phase_matched=True):
+        im, iz, fm, fz = self._bl_factors(lm, lz)
+        lt_s = self.lifetime_yr(lm, lz) if phase_matched else 0.0
+        log_lt_s = np.log10(lt_s) if lt_s > 0.0 else np.nan
+        return sum(
+            wz * wm * self._live_clamped_corner(
+                self.v_wind_arr[jz, jm], jz, jm,
+                self._corner_log_age(la, log_lt_s, jz, jm) if phase_matched else la
+            )
+            for jz, wz in ((iz, 1 - fz), (iz + 1, fz))
+            for jm, wm in ((im, 1 - fm), (im + 1, fm))
+        )
+
+    def surface_abundance(self, lm, lz, la, k, phase_matched=True):
+        im, iz, fm, fz = self._bl_factors(lm, lz)
+        lt_s = self.lifetime_yr(lm, lz) if phase_matched else 0.0
+        log_lt_s = np.log10(lt_s) if lt_s > 0.0 else np.nan
+        return sum(
+            wz * wm * self._live_clamped_corner(
+                self.surface[jz, jm, :, k], jz, jm,
+                self._corner_log_age(la, log_lt_s, jz, jm) if phase_matched else la
+            )
+            for jz, wz in ((iz, 1 - fz), (iz + 1, fz))
+            for jm, wm in ((im, 1 - fm), (im + 1, fm))
+        )
+
+    def type_ia_yield(self, lz, k):
+        if self.type_ia.ndim == 1:
+            return float(self.type_ia[k])
+        iz = int(np.clip(np.searchsorted(self.logZ, lz) - 1, 0, self.NZ - 2))
+        fz = max(0.0, min(1.0, (lz - self.logZ[iz]) / (self.logZ[iz + 1] - self.logZ[iz])))
+        return float((1 - fz) * self.type_ia[iz, k] + fz * self.type_ia[iz + 1, k])
 
 
 def load_default():

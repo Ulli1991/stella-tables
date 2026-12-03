@@ -60,11 +60,12 @@ listed = {l.split(None, 1)[1].strip() for l in open(os.path.join(rd, 'data.sha25
 found = {os.path.relpath(os.path.join(r, f), rd) for r, _, fs in os.walk(rd) for f in fs if f != 'data.sha256'}
 check({os.path.normpath(x) for x in listed} == found, 'reference_data has no unlisted or missing files')
 if a.gizmo:
-    hdr = open(os.path.join(a.gizmo, 'galaxy_sf', 'stella_tables_check.h')).read()
+    groot = os.path.join(a.gizmo, 'src') if os.path.isdir(os.path.join(a.gizmo, 'src', 'galaxy_sf')) else a.gizmo
+    hdr = open(os.path.join(groot, 'galaxy_sf', 'stella_tables_check.h')).read()
     m = re.search(r'\{"sgchem_net18_tables.bin",\s*"([0-9a-f]{64})"\}', hdr)
     check(bool(m) and m.group(1) == pinned['sgchem_net18_tables.bin'], 'net18 hash equals GIZMO stella_tables_check.h')
-    g = os.path.join(a.gizmo, 'cooling', 'sgchem', 'cxx', 'chem_tables_data.h')
-    if os.path.exists(g): check(sha(g) == pinned['chem_tables_data.h'], 'chem_tables_data.h equals GIZMO source copy')
-    gd = os.path.join(a.gizmo, 'cooling', 'sgchem', 'cxx', 'fortran_reference', 'data.sha256')
+    g = os.path.join(groot, 'cooling', 'sgchem', 'cxx', 'chem_tables_data.h')
+    if os.path.exists(g): check(header_arrays(g) == b, 'chem_tables_data.h arrays equal GIZMO source copy (%d arrays)' % len(b))
+    gd = os.path.join(groot, 'cooling', 'sgchem', 'cxx', 'fortran_reference', 'data.sha256')
     if os.path.exists(gd): check(sha(gd) == sha(os.path.join(rd, 'data.sha256')), 'data.sha256 equals GIZMO copy')
 sys.exit(1 if fails else 0)

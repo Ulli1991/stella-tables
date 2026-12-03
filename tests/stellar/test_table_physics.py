@@ -17,8 +17,9 @@ ELEMS = ['H', 'He', 'C', 'N', 'O', 'F', 'Ne', 'Na', 'Mg', 'Al', 'Si', 'P', 'S', 
 # datasets GIZMO's loader opens by name (grep of resolvedism_stellar_tables.cc)
 LOADER_DATASETS = ['M_CO_core', 'M_He_core', 'M_current', 'M_init', 'M_preSN', 'X_init', 'Z',
                    'elem_ej_AGB_mass', 'elem_ej_SN_mass', 'lifetime_yr', 'logR_cm', 'log_L_FUV',
-                   'log_L_FUV_total', 'log_L_LW', 'log_L_NUV', 'log_L_NUV_lo', 'log_L_OPT_NIR',
-                   'log_L_bol', 'log_L_ion_tot', 'log_M_init', 'log_Q_ion', 'log_Z', 'log_age_yr',
+                   'log_L_FUV_M1', 'log_L_FUV_total', 'log_L_LW', 'log_L_NUV', 'log_L_NUV_lo', 'log_L_OPT_NIR',
+                   'log_L_bol', 'log_L_ion_H0', 'log_L_ion_He0', 'log_L_ion_He1', 'log_L_ion_He2', 'log_L_ion_tot',
+                   'log_M_init', 'log_Q_He0', 'log_Q_He1', 'log_Q_ion', 'log_Q_ion_H0', 'log_Z', 'log_age_yr',
                    'phase_transitions/t_AGB_end', 'phase_transitions/t_AGB_start',
                    'phase_transitions/t_CHeB_start', 'phase_transitions/t_MS_end',
                    'phase_transitions/t_MS_start', 'phase_transitions/t_postAGB_start',
@@ -435,6 +436,18 @@ def radiation_matches_recorded_source(t):
     ok = max(v[0] for v in same.values()) < 0.02 and max(v[0] for v in other.values()) >= 10 * max(v[0] for v in same.values())
     return ok, 'recorded: ' + ' '.join(f'{k} {v[0]:.4f}/{v[1]:.3f}' for k, v in same.items()) + \
                ' | other source: ' + ' '.join(f'{k} {v[0]:.3f}' for k, v in other.items()) + ' (median/p90 |dex|)'
+
+
+@test
+def high_z_vms_co_core_explodability(t):
+    """At Z >= 0.03 (PARSEC v2 Z=0.03), failed SNe sit in the 26-30 Msun CO-core island (M_CO >= 6.4 Msun), while
+    M >= 40 Msun stars lose so much envelope/core in VMS winds that M_preSN < 7.5 Msun and M_CO < M_CO(FSN) -> CCSN."""
+    iz = int(np.argmin(abs(t.Z - 0.03)))
+    m, rt, mco, mp = t.M, t['remnant_type'][iz], t['M_CO_core'][iz], t['M_preSN'][iz]
+    fsn = (m >= 26.0) & (m <= 30.0)
+    vms = m >= 40.0
+    ok = bool(np.all(rt[fsn] == 3) and np.all(rt[vms] == 2) and (mco[vms].max() < mco[fsn].min()) and np.all(mp[vms] < 7.5))
+    return ok, f'Z=0.03: 26-30 Msun M_CO={mco[fsn].min():.2f}..{mco[fsn].max():.2f} (FSN); M>=40 M_preSN={mp[vms].min():.2f}..{mp[vms].max():.2f}, M_CO<={mco[vms].max():.2f} (CCSN)'
 
 
 def compare(a, b):

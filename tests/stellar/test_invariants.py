@@ -268,6 +268,61 @@ def test_edge_no_nan(T):
     return True, "no NaN/inf at grid corners"
 
 
+# ── invariant 14: off-grid wind release & live-clamped v_wind / surface ─
+
+def test_off_grid_wind_at_death_equals_total(T):
+    """Off-grid (M >= 8, Z) stars reach bilinear(elem_ej_wind_total) at death (lifetime_yr) under phase-matched
+    corner lookup, whereas unscaled corner clamping suffers up to ~4.8 Msun shortfall (audit finding A1)."""
+    if T.cum_wind is None or T.wind_total is None:
+        return False, "elem_ej_wind_total missing"
+    wt_sum = T.wind_total.sum(axis=2)
+    worst_pm = 0.0
+    worst_legacy = 0.0
+    n_pts = 0
+    for iz in range(T.NZ - 1):
+        lz = 0.5 * (T.logZ[iz] + T.logZ[iz + 1])
+        for im in range(T.NM - 1):
+            if T.M_init[im] < 8.0:
+                continue
+            for frac in (0.25, 0.50, 0.75):
+                lm = (1 - frac) * T.logM[im] + frac * T.logM[im + 1]
+                lt = T.lifetime_yr(lm, lz)
+                la = np.log10(lt)
+                want = T._bilinear(wt_sum, lm, lz)
+                got_pm = T.cum_wind_total(lm, lz, la, phase_matched=True)
+                got_legacy = T.cum_wind_total(lm, lz, la, phase_matched=False)
+                worst_pm = max(worst_pm, abs(got_pm - want) / (10 ** lm))
+                worst_legacy = max(worst_legacy, abs(got_legacy - want))
+                n_pts += 1
+    return (worst_pm < 1e-12 and worst_legacy > 1.0,
+            f"max|cum_wind(t_life)-bilinear(total)|/M = {worst_pm:.2e} over {n_pts} off-grid pts "
+            f"(unscaled legacy shortfall max = {worst_legacy:.2f} Msun)")
+
+
+def test_off_grid_v_wind_and_surface_near_death(T):
+    """Near death (95% and 99.9% of lifetime), off-grid massive stars keep live v_wind >= 10 km/s (no blending with
+    post-death 0 km/s corners) and normalized surface_abundances (sum_k = 1)."""
+    worst_surf = 0.0
+    min_vw = np.inf
+    n_pts = 0
+    for iz in (0, 7, 10, 14):
+        lz = T.logZ[iz] if iz == 14 else 0.5 * (T.logZ[iz] + T.logZ[iz + 1])
+        for im in range(T.NM - 1):
+            if T.M_init[im] < 8.0:
+                continue
+            lm = 0.5 * (T.logM[im] + T.logM[im + 1])
+            lt = T.lifetime_yr(lm, lz)
+            for f_age in (0.95, 0.999):
+                la = np.log10(max(f_age * lt, 100.0))
+                vw = T.v_wind(lm, lz, la, phase_matched=True)
+                s_tot = sum(T.surface_abundance(lm, lz, la, k, phase_matched=True) for k in range(T.NELEM))
+                min_vw = min(min_vw, vw)
+                worst_surf = max(worst_surf, abs(s_tot - 1.0))
+                n_pts += 1
+    return (min_vw >= 10.0 - 1e-5 and worst_surf < 1e-5,
+            f"min v_wind = {min_vw:.2f} km/s, max |Σ surface - 1| = {worst_surf:.2e} over {n_pts} near-death off-grid pts")
+
+
 # ── driver ─────────────────────────────────────────────────────────────
 
 TESTS = [
@@ -287,6 +342,8 @@ TESTS = [
     ("11. 0 ≤ M_current ≤ M_init",     test_M_current_bounds),
     ("12. rem_type integer-valued",    test_rem_type_integer),
     ("13. edge no NaN",                test_edge_no_nan),
+    ("14a. off-grid wind at death",    test_off_grid_wind_at_death_equals_total),
+    ("14b. off-grid v_wind & surface", test_off_grid_v_wind_and_surface_near_death),
 ]
 
 

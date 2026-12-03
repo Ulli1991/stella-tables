@@ -19,8 +19,12 @@ mkdir -p "$OUT/chemistry" "$ROOT"
 
 if [ "${1:-}" = "--raw" ]; then
     python3 "$HERE/stellar/reduce_tracks.py" "$2" "$ROOT"
-else
+elif command -v xz >/dev/null 2>&1; then
     for t in "$HERE"/stellar/data/reduced/*.tar.xz; do tar -C "$ROOT" -xJf "$t"; done
+else
+    python3 -c 'import glob, os, sys, tarfile
+for p in sorted(glob.glob(os.path.join(sys.argv[1], "*.tar.xz"))):
+    with tarfile.open(p, "r:xz") as tf: tf.extractall(sys.argv[2])' "$HERE/stellar/data/reduced" "$ROOT"
 fi
 for y in chieffi_limongi2018 gronow2021 karakas2010 karakas_lugaro2016 limongi2025 nugrid; do ln -sfn "$HERE/stellar/data/yields/$y" "$ROOT/$y"; done
 
@@ -37,7 +41,13 @@ echo "== chemistry tables"
 # every build and the tests compare its output with the canonical table (to 1e-12, exact in the recorded environment)
 python3 "$HERE/chemistry/make_energy_table.py" --eh2 "$HERE/chemistry/tables/eh2-table.txt" --mode x --dx 0.05 \
         --out "$OUT/chemistry/energy-table-x.regenerated.txt" > "$OUT/build_chemistry.log" 2>&1
-xz -dc "$HERE/chemistry/reference/energy-table-x.txt.xz" > "$OUT/chemistry/energy-table-x.txt"
+if command -v xz >/dev/null 2>&1; then
+    xz -dc "$HERE/chemistry/reference/energy-table-x.txt.xz" > "$OUT/chemistry/energy-table-x.txt"
+else
+    python3 -c 'import lzma, shutil, sys
+with lzma.open(sys.argv[1], "rb") as fi, open(sys.argv[2], "wb") as fo: shutil.copyfileobj(fi, fo)' \
+        "$HERE/chemistry/reference/energy-table-x.txt.xz" "$OUT/chemistry/energy-table-x.txt"
+fi
 for f in eh2-table.txt H2-cooling-ratios.dat wss_z_collis.txt; do cp "$HERE/chemistry/tables/$f" "$OUT/chemistry/"; done
 
 echo "== SGChem data tables"

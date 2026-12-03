@@ -34,6 +34,8 @@ def main():
     ]
     suites.append(('chemistry: SGChem data', [py, os.path.join(HERE, 'chemistry', 'test_sgchem_data.py'), b] + (['--gizmo', a.gizmo] if a.gizmo else [])))
     if a.gizmo:
+        suites.append(('stellar: GIZMO C++ coupling', [py, os.path.join(HERE, 'stellar', 'run_gizmo_coupling_test.py'), a.gizmo, b,
+                                                       os.path.join(b, 'gizmo_stellar_test')]))
         suites.append(('chemistry: GIZMO lookups', [py, os.path.join(HERE, 'chemistry', 'run_lookup_test.py'), a.gizmo, b,
                                                     os.path.join(b, 'lookup_test')]))
     missing = [p for p in (table, wind) if not os.path.exists(p)]

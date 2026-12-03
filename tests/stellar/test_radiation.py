@@ -130,6 +130,53 @@ def photons_vs_parsec2_tables(t, w, root):
     return ok, 'table - PARSEC v2 (lifetime integrals): ' + '; '.join(rows)
 
 
+@test
+def b_a_star_fuv_lw_vs_atlas9_and_band_disjointness(t, w, root):
+    """ZAMS B/A stars (2.5, 5, 8 Msun at Z_sun) match ATLAS9 FUV (6-13.6 eV) & LW (11.2-13.6 eV) within 0.05 dex and
+    suppress LW far below Planck at 2.5 Msun (Balmer/metal line blanketing); composite bands satisfy FUV_total >= FUV_M1
+    and NUV >= (FUV_total - FUV_M1) up to float32 rounding across all alive cells."""
+    import build_stellar_tables as B
+    Zt, Mt = t['Z'][()], t['M_init'][()]
+    iz = int(np.argmin(abs(Zt - B.Z_SOLAR)))
+    saved = dict(B.RADIATION)
+    try:
+        rows = []
+        ok_ba = True
+        for M in (2.5, 5.0, 8.0):
+            im = int(np.argmin(abs(Mt - M)))
+            ia = int(np.argmax(t['M_current'][iz, im] > 0))
+            lT = np.array([float(t['logTeff'][iz, im, ia])])
+            lL = np.array([float(t['log_L_bol'][iz, im, ia]) - np.log10(B.L_sun)])
+            R_cm = 10.0 ** float(t['logR_cm'][iz, im, ia])
+            lg = np.array([float(B.log_g(np.array([Mt[im]]), np.array([R_cm]))[0])])
+            lZ = np.array([np.log10(B.Z_SOLAR)])
+            B.RADIATION.update(source='atlas9', lookup='clamp')
+            at = B.compute_radiation_from_lut(lT, lL, lg, lZ)
+            B.RADIATION.update(source='planck', lookup=None)
+            pl = B.compute_radiation_from_lut(lT, lL, lg, lZ)
+            fuv_tab = float(t['log_L_FUV_total'][iz, im, ia])
+            lw_tab = float(t['log_L_LW'][iz, im, ia])
+            fuv_at = float(np.log10(at['L_FUV_total'][0]))
+            lw_at = float(np.log10(at['L_LW'][0]))
+            lw_pl = float(np.log10(pl['L_LW'][0]))
+            ok_ba &= abs(fuv_tab - fuv_at) < 0.05 and abs(lw_tab - lw_at) < 0.08
+            if M <= 3.0:
+                ok_ba &= (lw_pl - lw_tab) > 0.3   # A/late-B Lyman/metal blanketing suppresses LW vs Planck
+            rows.append('M=%g dFUV=%+.3f dLW=%+.3f (Planck-tab LW=%+.2f)' % (M, fuv_tab - fuv_at, lw_tab - lw_at, lw_pl - lw_tab))
+    finally:
+        B.RADIATION.update(saved)
+    ft = t['log_L_FUV_total'][()].astype(np.float64)
+    fm1 = t['log_L_FUV_M1'][()].astype(np.float64)
+    nuv = t['log_L_NUV'][()].astype(np.float64)
+    alive = (ft > -90) & (fm1 > -90)
+    d_m1 = float(np.max(fm1[alive] - ft[alive]))
+    L68 = np.where(alive, np.maximum(0.0, 10.0 ** np.where(alive, ft, -99) - 10.0 ** np.where(alive, fm1, -99)), 0.0)
+    Lnuv = np.where(nuv > -90, 10.0 ** np.where(nuv > -90, nuv, -99), 0.0)
+    rel_68 = float(np.max(np.maximum(0.0, L68 - Lnuv) / np.maximum(Lnuv, 1e-30)))
+    ok = ok_ba and d_m1 < 1e-5 and rel_68 < 1e-5
+    return ok, '; '.join(rows) + f'; max(log FUV_M1 - FUV_tot)={d_m1:.1e}, max((L68-Lnuv)/Lnuv)={rel_68:.1e}'
+
+
 def main():
     global root_g
     b = sys.argv[1]; root = root_g = os.path.join(b, 'data_root')

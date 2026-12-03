@@ -1,5 +1,11 @@
-// C++ port lookup (cxx_lookup_temp_gamma) on the Fortran test points; prints T, gamma.
+// C++ port lookup (cxx_lookup_temp_gamma) on the test points; prints T, gamma.
+#ifndef KOKKOS_INLINE_FUNCTION
+#define KOKKOS_INLINE_FUNCTION inline
+#endif
 #include "chem_types.h"
+#ifdef USE_CHEM_CALC_TEMP_HEADER
+#include "chem_calc_temp_functions.h"
+#endif
 #include <cstdio>
 #include <vector>
 int main(int argc, char** argv)

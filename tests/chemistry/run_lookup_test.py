@@ -21,27 +21,69 @@ MODS = 'module purge && module load gcc openmpi gsl hwloc fftw-mpi hdf5-mpi'
 CONFIG = '#define %s\n#define CHEMISTRYNETWORK 5\n#define WSS_CIE_COOL\n'   # production chemistry (option name per tree)
 
 
+def _has_env_modules():
+    r = subprocess.run(['bash', '-lc', 'type module >/dev/null 2>&1'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return r.returncode == 0
+
+
+USE_MODS = _has_env_modules() and shutil.which('g++') is None
+
+
 def sh(cmd, cwd):
-    r = subprocess.run(['bash', '-lc', '%s && %s' % (MODS, cmd)], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    full = '%s && %s' % (MODS, cmd) if USE_MODS else cmd
+    r = subprocess.run(['bash', '-lc', full], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
     if r.returncode: print(r.stdout); sys.exit('FAILED: ' + cmd)
 
 
+def _find_cooling_dir(src):
+    for root in (src, os.path.join(src, 'src')):
+        for name in ('sgchem', 'chemcool'):
+            d = os.path.join(root, 'cooling', name)
+            if os.path.isdir(d):
+                return d, name
+    sys.exit('FAILED: cooling/{sgchem,chemcool} not found under ' + src)
+
+
 def backends(src, table, eh2_file, work, pts):
-    """T, gamma from GIZMO's Fortran and C++ lookups with TABLE staged where calc_temp.F opens it"""
-    name = 'sgchem' if os.path.isdir(os.path.join(src, 'cooling', 'sgchem')) else 'chemcool'   # CHEMCOOL -> SGCHEM rename, 2026-10
-    cc_src, cc = os.path.join(src, 'cooling', name), os.path.join(work, 'gizmo', 'cooling', name)
-    os.makedirs(cc, exist_ok=True)
+    """T, gamma from GIZMO's C++ lookup (and Fortran calc_temp.F when present in the tree and mpifort/gfortran is available)"""
+    cc_src, name = _find_cooling_dir(src)
+    cc = os.path.join(work, 'gizmo', 'cooling', name)
+    cc_cxx = os.path.join(cc, 'cxx')
+    os.makedirs(cc_cxx, exist_ok=True)
     open(os.path.join(work, 'gizmo', 'GIZMO_config.h'), 'w').write(CONFIG % name.upper())
-    for f in ('calc_temp.F', 'cool.h', 'gamma.h', name + '_consts.h', 'f2c.h'): shutil.copy(os.path.join(cc_src, f), cc)
+    groot = os.path.dirname(os.path.dirname(cc_src))
+    if os.path.exists(os.path.join(groot, 'declarations', 'treecol_config.h')):
+        os.makedirs(os.path.join(work, 'gizmo', 'declarations'), exist_ok=True)
+        shutil.copy(os.path.join(groot, 'declarations', 'treecol_config.h'), os.path.join(work, 'gizmo', 'declarations'))
+    if os.path.exists(os.path.join(cc_src, name + '_config.h')):
+        shutil.copy(os.path.join(cc_src, name + '_config.h'), cc)
+    for fn in os.listdir(os.path.join(cc_src, 'cxx')):
+        if fn.endswith('.h') or fn == 'chem_calc_temp.cc':
+            shutil.copy(os.path.join(cc_src, 'cxx', fn), cc_cxx)
     shutil.copy(table, os.path.join(cc, 'energy-table-x.txt')); shutil.copy(eh2_file, os.path.join(cc, 'eh2-table.txt'))
-    shutil.copy(os.path.join(HERE, 'test_lookup.F'), work)
-    sh('mpifort -cpp -O2 -I%s -I%s test_lookup.F %s/calc_temp.F -o test_lookup.x' % (os.path.join(work, 'gizmo'), cc, cc), work)
-    sh('g++ -std=c++17 -O2 -I%s/cxx %s %s/cxx/chem_calc_temp.cc -o test_lookup_cxx.x' % (cc_src, os.path.join(HERE, 'test_lookup_cxx.cc'), cc_src), work)
+    cxx = os.environ.get('CXX') or shutil.which('g++') or shutil.which('c++')
+    if not cxx and not USE_MODS:
+        print('  [SKIP] no C++ compiler in environment; run natively with host clang++/g++')
+        sys.exit(0)
+    cxx = cxx or 'g++'
+    cxx_tu = os.path.join(cc_cxx, 'chem_calc_temp.cc')
+    if os.path.exists(cxx_tu):
+        sh('%s -std=c++17 -O2 -I%s %s %s -o test_lookup_cxx.x' % (cxx, cc_cxx, os.path.join(HERE, 'test_lookup_cxx.cc'), cxx_tu), work)
+    else:
+        sh('%s -std=c++17 -O2 -DUSE_CHEM_CALC_TEMP_HEADER -I%s %s -o test_lookup_cxx.x' % (cxx, cc_cxx, os.path.join(HERE, 'test_lookup_cxx.cc')), work)
     np.savetxt(os.path.join(work, 'points.txt'), pts[:, :3], fmt='%.16e')
-    sh('./test_lookup.x', work)
     sh('./test_lookup_cxx.x gizmo/cooling/%s/energy-table-x.txt points.txt > cxx_out.txt' % name, work)
-    fo, co = np.loadtxt(os.path.join(work, 'lookup_out.txt')), np.loadtxt(os.path.join(work, 'cxx_out.txt'))
-    return {'fortran': (fo[:, 3], fo[:, 4]), 'c++': (co[:, 0], co[:, 1])}
+    co = np.loadtxt(os.path.join(work, 'cxx_out.txt'))
+    out = {'c++': (co[:, 0], co[:, 1])}
+    fc = shutil.which('mpifort') or shutil.which('gfortran')
+    if os.path.exists(os.path.join(cc_src, 'calc_temp.F')) and (fc or USE_MODS):
+        for f in ('calc_temp.F', 'cool.h', 'gamma.h', name + '_consts.h', 'f2c.h'): shutil.copy(os.path.join(cc_src, f), cc)
+        shutil.copy(os.path.join(HERE, 'test_lookup.F'), work)
+        sh('%s -cpp -O2 -I%s -I%s test_lookup.F %s/calc_temp.F -o test_lookup.x' % (fc or 'mpifort', os.path.join(work, 'gizmo'), cc, cc), work)
+        sh('./test_lookup.x', work)
+        fo = np.loadtxt(os.path.join(work, 'lookup_out.txt'))
+        out['fortran'] = (fo[:, 3], fo[:, 4])
+    return out
 
 
 def main():
@@ -67,16 +109,20 @@ def main():
     new = backends(src, os.path.join(build, 'chemistry', 'energy-table-x.txt'), eh2_file, os.path.join(work, 'built'), pts)
     old = backends(src, orig, eh2_file, os.path.join(work, 'original'), pts)
     ok = True
+    names = [n for n in ('fortran', 'c++') if n in new]
+    if 'fortran' not in names:
+        print('  [INFO] fortran backend skipped (calc_temp.F retired in tree or no Fortran compiler)')
     for tab, res in (('built', new), ('original', old)):
-        for name in ('fortran', 'c++'):
+        for name in names:
             err = abs(res[name][0] / pts[:, 3] - 1)
             for abhe in (0.0, 0.079, 0.1, 0.12):
                 s = (pts[:, 1] == abhe) & ~seam; e = err[s]; p = e.max() < TOL; ok &= p
                 print('  %-8s %-7s abhe=%-5s n=%d median reldT=%.1e p99=%.1e max=%.1e  %s' % (tab, name, abhe, s.sum(), np.median(e), np.percentile(e, 99), e.max(), 'PASS' if p else 'FAIL'))
-        par = max(np.max(abs(res['c++'][0] / res['fortran'][0] - 1)), np.max(abs(res['c++'][1] / res['fortran'][1] - 1)))
-        ok &= par < 1e-5
-        print('  %-8s fortran vs c++ max rel diff (T, gamma) = %.1e  %s' % (tab, par, 'PASS' if par < 1e-5 else 'FAIL'))
-    for name in ('fortran', 'c++'):   # built vs original through GIZMO: identical off the seam, bounded gamma on it
+        if 'fortran' in res:
+            par = max(np.max(abs(res['c++'][0] / res['fortran'][0] - 1)), np.max(abs(res['c++'][1] / res['fortran'][1] - 1)))
+            ok &= par < 1e-5
+            print('  %-8s fortran vs c++ max rel diff (T, gamma) = %.1e  %s' % (tab, par, 'PASS' if par < 1e-5 else 'FAIL'))
+    for name in names:   # built vs original through GIZMO: identical off the seam, bounded gamma on it
         dT = abs(new[name][0] / old[name][0] - 1); dg = abs(new[name][1] - old[name][1])
         same = dT[~seam].max() == 0 and dg[~seam].max() == 0
         gn, go = new[name][1][seam], old[name][1][seam]

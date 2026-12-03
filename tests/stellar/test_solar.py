@@ -54,16 +54,37 @@ def table_z_sun_attribute(a):
 
 @test
 def gizmo_init_array(a):
-    """GIZMO core/init.cc solar_elem[27] equals the generator (needs --gizmo)"""
+    """GIZMO solar mass-fraction array (gku_stella_dev stellar_solar_abundances.h, stella_dev resolvedism_stellar_tables.h,
+    or legacy core/init.cc) equals the generator (needs --gizmo)"""
     if not a.gizmo: return True, 'skipped (no --gizmo)'
-    src = open(os.path.join(a.gizmo, 'core', 'init.cc')).read()
-    m = re.search(r'static const double solar_elem\[27\]\s*=\s*\{(.*?)\};', src, re.S)
-    if not m: return False, 'solar_elem[27] not found in core/init.cc'
+    candidates = [
+        (os.path.join(a.gizmo, 'src', 'galaxy_sf', 'stellar_solar_abundances.h'), r'stellar_solar_massfrac\[\w+\]\s*=\s*\{(.*?)\};'),
+        (os.path.join(a.gizmo, 'galaxy_sf', 'resolvedism_stellar_tables.h'), r'resolvedism_solar_massfrac\[\w+\]\s*=\s*\{(.*?)\};'),
+        (os.path.join(a.gizmo, 'core', 'init.cc'), r'static const double solar_elem\[27\]\s*=\s*\{(.*?)\};'),
+        (os.path.join(a.gizmo, 'src', 'core', 'init.cc'), r'static const double solar_elem\[27\]\s*=\s*\{(.*?)\};'),
+    ]
+    found_src, m = None, None
+    for path, pat in candidates:
+        if os.path.exists(path):
+            txt = open(path).read()
+            m = re.search(pat, txt, re.S)
+            if m:
+                found_src = (path, txt)
+                break
+    if not m: return False, '27-element solar array not found in %s' % a.gizmo
     vals = [float(v) for v in re.findall(r'([0-9.]+e[-+][0-9]+)', re.sub(r'/\*.*?\*/', '', m.group(1), flags=re.S))]
     p = sa.solar_pattern(); ref = [p[e] for e in sa.ELEMENTS]
-    if len(vals) != 27: return False, 'found %d values' % len(vals)
+    if len(vals) != 27: return False, 'found %d values in %s' % (len(vals), found_src[0])
     dev = max(abs(v / r - 1) for v, r in zip(vals, ref))
-    return dev < 1e-9, 'max rel dev init.cc vs generator %.1e' % dev
+    # On gku_stella_dev, also verify FIRE 10-slot + 16-extra-slot bijection covers all 26 non-H elements (1..26)
+    mf = re.search(r'stellar_fire_slot_elem\[11\]\s*=\s*\{(.*?)\};', found_src[1], re.S)
+    me = re.search(r'stellar_extra_slot_elem\[\w+\]\s*=\s*\{(.*?)\};', found_src[1], re.S)
+    if mf and me:
+        fire_idx = [int(x) for x in re.findall(r'-?\d+', mf.group(1))]
+        extra_idx = [int(x) for x in re.findall(r'-?\d+', me.group(1))]
+        if fire_idx[0] != -1 or sorted(fire_idx[1:] + extra_idx) != list(range(1, 27)):
+            return False, 'FIRE + extra slot element indices do not partition 1..26'
+    return dev < 1e-9, '%s: max rel dev vs generator %.1e' % (os.path.relpath(found_src[0], a.gizmo), dev)
 
 
 @test
